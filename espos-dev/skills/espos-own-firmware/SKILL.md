@@ -79,8 +79,12 @@ unless the repository variable `ESPOS_ALLOW_UNSIGNED_RELEASE` is `true`. Record 
 
 Also turn on **Settings → Actions → General → "Allow GitHub Actions to create and
 approve pull requests"** (release-please and the tracking workflow open PRs; without it
-they fail with zero jobs), and optionally the Docker Hub variable/secret pair from
-`espos-firmware-project`.
+they fail with zero jobs). No Docker account is needed once your workflows take the
+ESP-IDF image from espOS's mirror (`espos-firmware-project`, "The ESP-IDF image in
+CI"); the Docker Hub pair is then only a fallback for an IDF version the mirror lacks.
+A `release-firmware.yml` pin from before the mirror (v0.45.0 and older, like the
+example below) still pulls from Docker Hub: set the pair, or move the pin to a newer
+release.
 
 Four things the reference repos have and a new repo forgets:
 
@@ -233,7 +237,8 @@ the wrong image off a board. The gateway runs one P4 image on three boards.
 ### CI and release
 
 PR CI: bathy-bridge's `ci.yml`, a `fail-fast: false` matrix over targets, each leg
-`espressif/esp-idf-ci-action` with `.idf-version`, `fetch-depth: 0` (or the version
+`espressif/esp-idf-ci-action` with `.idf-version`, preceded by espOS's `idf-image`
+action so the image comes from the ghcr.io mirror rather than Docker Hub, `fetch-depth: 0` (or the version
 baked in is wrong), `test -s build/storage.bin` so a missing web UI fails the PR, and a gate on the
 build log for the warnings `idf.py build` does not fail on.
 These builds use a throwaway key; never give `pull_request` jobs the signing key.
@@ -255,8 +260,8 @@ firmware:
     tag: ${{ needs.release-please.outputs.tag_name }}
   secrets:
     signing_key: ${{ secrets.SIGNING_KEY_PEM }}
-    dockerhub_username: ${{ vars.DOCKERHUB_USERNAME }}
-    dockerhub_token: ${{ secrets.DOCKERHUB_TOKEN }}
+    dockerhub_username: ${{ vars.DOCKERHUB_USERNAME }}   # optional
+    dockerhub_token: ${{ secrets.DOCKERHUB_TOKEN }}      # optional
 ```
 
 **One image per flash size.** Dev kits are sold with 4 to 32 MB, and a partition
@@ -280,7 +285,7 @@ partition, the same size in every table, as the Zigbee coordinator does for the
 Zigbee stack's `zb_nvs`, `zb_storage` and `zb_fct`. A network backup and restore then
 reads and writes those, never espOS's `nvs`.
 
-Assets: `my-fw-<board|target>-vX.Y.Z-{merged,ota}.bin`. The Docker Hub secrets need
+Assets: `my-fw-<board|target>-vX.Y.Z-{merged,ota}.bin`. The optional Docker Hub secrets need
 v0.19.0 or newer; a v0.18.1 pin rejects them as undeclared.
 
 **Board variants.** `builds` takes `{"target","board","sdkconfig_defaults"}`, one
