@@ -66,8 +66,9 @@ written in. Load it first.
 ### espos-firmware-project
 
 Starting and building a firmware on espOS: the one-time repository setup (secrets,
-the Docker Hub login CI needs and the three quiet ways it fails, Dependabot for action
-pins, the release App), the CMake prologue and optional components, sdkconfig
+the ESP-IDF image from espOS's ghcr.io mirror, the optional Docker Hub fallback and
+the three quiet ways it fails, Dependabot for action pins, the release App), the CMake
+prologue and optional components, sdkconfig
 layering, partition tables per flash size, the IDF version pin, the locked build
 wrapper and a gate for the warnings `idf.py build` lets through, host tests, live and
 dated Signal K publishing, bumping the `espos` submodule without breaking

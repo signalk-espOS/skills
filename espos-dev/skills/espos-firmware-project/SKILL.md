@@ -1,6 +1,6 @@
 ---
 name: espos-firmware-project
-description: "Start, build, configure, test and maintain an ESP-IDF firmware on espOS: new-repo setup (secrets, Docker Hub login in CI, Dependabot, the release App), the CMake prologue, sdkconfig layering, partition tables per flash size, the IDF version pin, the locked build wrapper and a warning gate, host tests, publishing live and dated Signal K data, bumping the espos submodule and its dependencies.lock, gating a target on a minimum espOS, and releasing through espOS's reusable workflows with GitHub-generated notes."
+description: "Start, build, configure, test and maintain an ESP-IDF firmware on espOS: new-repo setup (secrets, the ESP-IDF image from espOS's ghcr.io mirror in CI, Dependabot, the release App), the CMake prologue, sdkconfig layering, partition tables per flash size, the IDF version pin, the locked build wrapper and a warning gate, host tests, publishing live and dated Signal K data, bumping the espos submodule and its dependencies.lock, gating a target on a minimum espOS, and releasing through espOS's reusable workflows with GitHub-generated notes."
 ---
 
 # A firmware on espOS
@@ -30,49 +30,80 @@ never a branch tip), copy `espos/.idf-version` to the repo root, and build only 
 | "Allow GitHub Actions to create and approve pull requests" | Settings → Actions → General | release-please and the espOS bump workflow open PRs; without it they fail with zero jobs |
 | signing key, e.g. `<NAME>_SIGNING_KEY_PEM` | **Secret** | release builds refuse to run without it; see `espos-keys-ota-fleet` |
 | `RELEASE_APP_ID`, `RELEASE_APP_PRIVATE_KEY` | **Secrets**, plus the App **installed on the repo** | the org's release App token: its pushes and PRs start CI (the workflow token's do not) and it may send the registry's `firmware-released` dispatch. The key alone gets a 404 from `create-github-app-token`; the NMEA gateway and bathy-bridge sat for days with no bump PR that way |
-| `DOCKERHUB_USERNAME` | **Variable**, the Docker ID | CI pulls the `espressif/idf` image; logged in, Docker Hub rate-limits per account instead of per shared runner IP. The step's `if:` tests it, since an `if:` cannot read a secret |
-| `DOCKERHUB_TOKEN` | **Secret** | the read-only access token for that account |
+| `DOCKERHUB_USERNAME` | **Variable**, the Docker ID, *optional* | only for an ESP-IDF version espOS's mirror lacks (below): that one pull then runs logged in, so Docker Hub rate-limits per account instead of per shared runner IP |
+| `DOCKERHUB_TOKEN` | **Secret**, *optional* | the read-only access token for that account |
 
-The Docker Hub pair goes wrong in three quiet ways, all seen on a real repo:
+### The ESP-IDF image in CI
+
+`espressif/esp-idf-ci-action` runs the `espressif/idf:<version>` image. Pulled from
+Docker Hub, it fails whole matrices with `429 Too Many Requests` when several
+repositories build at once, logged in or not (espOS's own CI, 2026-12-21). espOS
+therefore mirrors the version in its `.idf-version` to `ghcr.io/signalk-espos/idf`,
+public and without a rate limit worth the name, and its `idf-image` action puts that
+copy on the runner under the name `esp-idf-ci-action` looks for. A firmware that
+follows espOS builds with the same version, so it never asks Docker Hub and needs no
+Docker account at all.
+
+* **Through espOS's reusable workflows** (`build-firmware.yml`, `release-firmware.yml`):
+  nothing to do. They use the mirror themselves (espOS #437 and later; callers of
+  `build-firmware.yml@main` have it at once, a `release-firmware.yml@vX.Y.Z` pin from
+  the first release after that).
+* **In your own workflow** (PR CI, a hand-rolled release job), before every
+  `esp-idf-ci-action` step:
+
+```yaml
+- name: read pinned IDF version
+  id: idf
+  run: echo "version=$(cat .idf-version)" >> "$GITHUB_OUTPUT"
+
+- name: ESP-IDF image
+  uses: signalk-espOS/espOS/.github/actions/idf-image@b821df6a6b030140a9f682c7f70f7790ff644fe9 # main after v0.45.0
+  with:
+    version: ${{ steps.idf.outputs.version }}
+    github-token: ''   # the mirror is public: no login, no token in the runner's Docker config
+    dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}   # optional fallback
+    dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
+
+- uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d # v1
+  with:
+    esp_idf_version: ${{ steps.idf.outputs.version }}
+    target: ${{ matrix.target }}
+    command: idf.py build
+```
+
+  Pin the action by commit like any other. Once a release tag contains it (the first
+  after v0.45.0), a pin to that tag's commit works too, and a repository with espOS as
+  a submodule can use `./espos/.github/actions/idf-image` after a checkout with
+  submodules, which then moves with every submodule bump.
+
+A version the mirror lacks (you pinned another IDF, or espOS has just moved and its
+mirror run has not finished) comes from Docker Hub with a warning in the log. That is
+the pull the Docker Hub pair is for (as is an unreachable ghcr.io, which falls back the same way). Set it if you pin your own IDF; it goes
+wrong in three quiet ways, all seen on a real repo:
 
 * **A token stored as an Actions *variable*.** `secrets.DOCKERHUB_TOKEN` then reads
-  empty, the login fails with `Password required`, and `continue-on-error` hides it.
-  CI keeps pulling anonymously. Variables are plain text in the settings page and are
-  not masked in logs: a token that sat in one should be rotated.
+  empty, the login fails quietly and the pull is anonymous. Variables are plain text
+  in the settings page and are not masked in logs: a token that sat in one should be
+  rotated.
 * **The email instead of the Docker ID** as username. Logins with an access token want
   the Docker Hub username shown at the top of hub.docker.com.
 * **A personal password instead of a token.** Create one at hub.docker.com → Account
   settings → Personal access tokens, scope **Public Repo Read-only**, since CI only pulls.
 
-The login step, before every `espressif/esp-idf-ci-action` use, as the gateway and
-cockpit run it (pinned here to the v4.7.0 that espOS and the NMEA gateway use; the
-others still pin v4.6.0):
-
-```yaml
-- name: log in to Docker Hub
-  if: vars.DOCKERHUB_USERNAME != ''
-  continue-on-error: true   # a failed login falls back to an anonymous pull
-  uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
-  with:
-    username: ${{ vars.DOCKERHUB_USERNAME }}
-    password: ${{ secrets.DOCKERHUB_TOKEN }}
-```
-
-Without the variable the step is skipped; forks and Dependabot PRs (which get no Actions
-secrets) fail the login and still build. A login in a caller does not reach a reusable
-workflow's jobs, so espOS's `build-firmware.yml` and `release-firmware.yml` take the two
-values as optional secrets and log in themselves (from v0.19.0; a pin to v0.18.1 or
-older rejects them as undeclared secrets). Pass them next to
-the signing key:
+Forks and Dependabot PRs get no Actions secrets; they still pull the mirror, and only a
+missing version falls back to an anonymous pull. A login in a caller does not reach a
+reusable workflow's jobs, so espOS's `build-firmware.yml` and `release-firmware.yml`
+take the two values as optional secrets (from v0.19.0; a pin to v0.18.1 or older
+rejects them as undeclared secrets). Pass them next to the signing key if you set them:
 
 ```yaml
 secrets:
   signing_key: ${{ secrets.SIGNING_KEY_PEM }}
-  dockerhub_username: ${{ vars.DOCKERHUB_USERNAME }}   # or secrets.*, wherever it lives
-  dockerhub_token: ${{ secrets.DOCKERHUB_TOKEN }}
+  dockerhub_username: ${{ vars.DOCKERHUB_USERNAME }}   # optional; or secrets.*, wherever it lives
+  dockerhub_token: ${{ secrets.DOCKERHUB_TOKEN }}      # optional
 ```
 
-Without both, release builds pull anonymously.
+### Action pins and Dependabot
 
 Pin actions by commit SHA and add a Dependabot entry for them, or pins go stale
 unnoticed (the gateway's `docker/login-action` v3 printed a `punycode` deprecation
@@ -256,25 +287,26 @@ Rules:
 
 ## IDF version: a strict pin, not "latest"
 
-`espos/.idf-version` (now `v6.0.3`) is the pin; `cmake/espos_version.cmake` allows
-`[ESPOS_IDF_MIN, ESPOS_IDF_MAX_EXCL)` = `[6.0.0, 6.1.0)` with a warning off the exact pin
+`espos/.idf-version` (now `v6.1.1`) is the pin; `cmake/espos_version.cmake` allows
+`[ESPOS_IDF_MIN, ESPOS_IDF_MAX_EXCL)` = `[6.1.0, 6.2.0)` with a warning off the exact pin
 and a fatal error outside (escape: `-DESPOS_ALLOW_IDF_MISMATCH=1`). A consumer's own
 `.idf-version` must equal espOS's. Moving to a newer IDF is its own espOS PR (pin + range
-+ `from_registry/.idf-version` + CI); consumers follow by bumping espOS.
++ `from_registry/.idf-version` + CI); consumers follow by bumping espOS, and move their
+`.idf-version` in the same PR. espOS's `idf-image.yml` copies a new pin to the ghcr.io
+mirror when it reaches main; an IDF bump PR dispatches it by hand first, or its builds
+fall back to Docker Hub.
 `tools/espos_idf_updates.py` reports newer IDF releases (patch: move `.idf-version`;
 minor: also `ESPOS_IDF_MAX_EXCL` and the manifests' range), and
 `tools/espos_registry_updates.py` with `dependency-drift.yml` covers registry components.
 
-espOS builds only on **tagged** IDF releases. As of late October 2026 v6.0.3 is the
-newest 6.0 tag; fixes sitting on `release/v6.0` (and Espressif's `release-v6.0` Docker
-image built from it) are untagged snapshots, so espOS waits for v6.0.4, which the drift
-check reports as an issue. v6.1 is out, but moving to it widens the `[6.0.0, 6.1.0)`
-range in every component and example and needs a full CI and size check.
+espOS builds only on **tagged** IDF releases: fixes sitting on a `release/v6.x` branch
+(and Espressif's `release-v6.x` Docker image built from it) are untagged snapshots, so
+espOS waits for the next tag, which the drift check reports as an issue.
 
 ## Building
 
 ```bash
-. ~/esp-idf-v6.0.3/export.sh                 # the version in .idf-version
+. ~/esp-idf-$(cat .idf-version)/export.sh    # the version in .idf-version
 git submodule update --init --recursive      # cloud checkouts arrive with espos/ empty
 espos/scripts/build.sh -B build-esp32p4 -DSDKCONFIG=build-esp32p4/sdkconfig \
     -DIDF_TARGET=esp32p4 build               # one build dir per target
