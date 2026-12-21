@@ -306,7 +306,7 @@ espOS waits for the next tag, which the drift check reports as an issue.
 ## Building
 
 ```bash
-. ~/esp-idf-v6.0.3/export.sh                 # the version in .idf-version
+. ~/esp-idf-$(cat .idf-version)/export.sh    # the version in .idf-version
 git submodule update --init --recursive      # cloud checkouts arrive with espos/ empty
 espos/scripts/build.sh -B build-esp32p4 -DSDKCONFIG=build-esp32p4/sdkconfig \
     -DIDF_TARGET=esp32p4 build               # one build dir per target
